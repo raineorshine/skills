@@ -5,6 +5,10 @@
 - Keep agents (computer use, browser driving, subagents) for steps that need real inference, such as reading an unfamiliar page, judging content, or choosing between options. When you spot a step that is driven by hand but could be scripted, script it, and put the command in the skill or doc that governs that step.
 - Start node in a Claude Code hook as `NODE_USE_SYSTEM_CA=0 node …`. The desktop app exports `NODE_USE_SYSTEM_CA=1`, a hook runs under `/bin/sh` without the shell profile, and loading the macOS keychain roots adds about 150 ms to every node start, network or not. Leave it off only for a hook that reaches a host signed by a root that lives only in the keychain.
 
+# Git
+
+- Never force push, in any repository or on any branch, your own session branch included: no `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror` or `+` refspec, and none of the routes around them: deleting a branch and pushing it again, `--no-verify`, git called by its full path to skip a guard, `gh repo sync --force`, or `gh api` moving a ref with `force=true`. Undo pushed work with a new commit (`git revert`) and a plain push; after a non-fast-forward rejection, fetch and rebase or merge. A chat on 2026-12-06 tried to drop a pushed commit with `git reset --hard HEAD~1 && git push --force-with-lease`, and only auto mode's classifier stopped it. Where a git-level guard is installed (a system pre-push hook refusing any non-fast-forward update, and a `git` wrapper refusing these flags and `--no-verify`), git refuses the plain forms whatever the harness; the routes it cannot see are held by this rule alone.
+
 # Worktrees
 
 - A worktree shares only `.git`, so it starts without `node_modules` and every other gitignored local file. Restore them at session start rather than assuming they carry over — but defer to the project's own worktree setup where it has one.

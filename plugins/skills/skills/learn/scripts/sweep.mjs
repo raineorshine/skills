@@ -12,7 +12,8 @@
 //               refuses a ledger that skipped part of the chunk
 //   show        print one transcript entry in full, for text a chunk cut short
 //   candidates  list every candidate the extractors found
-//   dispose     record a candidate's disposition: recorded / covered / rejected
+//   dispose     record a candidate's disposition: recorded / commented /
+//               covered / rejected
 //   check       fail on any chunk without a ledger, any candidate without a
 //               disposition, and any disposition the files do not bear out
 //   report      print the learnings that landed, from a passing check
@@ -36,6 +37,10 @@ const CONTEXT_CHARS = 4000 // tail of the previous chunk shown for continuity on
 const PROMPTS_CHARS = 4000 // the span's human prompts, shown so a mid-session chunk knows the task
 const COVER_WINDOW = 5 // lines either side of a cited line searched for a quote
 const MIN_QUOTE = 12
+const MIN_TERMS = 3 // search words a code comment must carry
+// recorded and commented both claim a line this pass wrote
+const DISPOSITIONS = ['recorded', 'commented', 'covered', 'rejected']
+const WRITTEN = new Set(['recorded', 'commented'])
 const RELEASE_SHARE = 0.6 // a release quote is a whole message or most of one
 const NO_PROGRESS_BLOCKS = 3 // pushes per user turn before the hook stops repeating itself
 
@@ -1026,7 +1031,7 @@ function forbiddenRoots (man) {
 /** Problems with one candidate's disposition; [] when it holds. */
 export function dispositionErrors (c, man, cache) {
   const d = c.disposition
-  if (!isObj(d) || !['recorded', 'covered', 'rejected'].includes(d.type)) return ['no disposition']
+  if (!isObj(d) || !DISPOSITIONS.includes(d.type)) return ['no disposition']
   const { root: repo, base, cwd, base_error: baseError } = man.repo || {}
   if (d.type === 'rejected') {
     if (!Object.hasOwn(BARS, d.bar)) return [`rejected under unknown bar ${JSON.stringify(d.bar)} (bars: ${Object.keys(BARS).join(', ')})`]
@@ -1049,8 +1054,25 @@ export function dispositionErrors (c, man, cache) {
     if (!window.includes(q)) return [`quote not found within ${COVER_WINDOW} lines of ${d.file}:${line}`]
     return []
   }
-  // recorded: a line this pass wrote, inside the repo (or the start directory when there is none)
+  // recorded or commented: a line this pass wrote, inside the repo (or the start directory when there is none)
   if (!norm(text[line - 1])) return [`${d.file}:${line} is blank; cite the line that states the learning`]
+  let terms = []
+  if (d.type === 'commented') {
+    // a doc or agent file states a claim; a comment sits in the code an agent's grep lands on
+    if (isDoc(path)) return [`${d.file} is a doc, not code; a learning written to a doc or agent file is recorded`]
+    terms = [...new Set([].concat(d.terms ?? []).map(t => norm(t).toLowerCase()).filter(Boolean))]
+    if (terms.length < MIN_TERMS) return [`commented needs at least ${MIN_TERMS} distinct search terms the comment carries`]
+  }
+  // the lines near the cited one that this pass wrote: where a comment's search terms must appear
+  const near = written => text
+    .map((t, i) => [i + 1, t])
+    .filter(([n]) => Math.abs(n - line) <= COVER_WINDOW && (written === 'all' || !written || written.has(n)))
+    .map(([, t]) => t).join(' ').toLowerCase()
+  const termsMissing = written => {
+    const hay = near(written)
+    const missing = terms.filter(t => !hay.includes(t))
+    return missing.length ? [`search terms not in the comment this pass wrote within ${COVER_WINDOW} lines of ${d.file}:${line}: ${missing.join(', ')}`] : []
+  }
   const home = repo ? real(repo) : cwd ? real(cwd) : null
   if (!home || !within(path, home) || (repo && toplevel(dirname(path)) !== home)) {
     return [`recorded outside the ${repo ? 'repo' : 'start directory'} (${path}); a learning for another file or repo is covered or rejected under repo-only`]
@@ -1068,17 +1090,17 @@ export function dispositionErrors (c, man, cache) {
     if (changed instanceof Error) return [changed.message]
     if (changed === 'all') {
       if (inBase(home, base, text[line - 1])) return [`${path}:${line} was already in the repo when the sweep started (moved or renamed?); cite it as covered`]
-      return []
+      return termsMissing('all')
     }
-    if (changed && changed.has(line)) return []
+    if (changed && changed.has(line)) return termsMissing(changed)
     if (changed) return [`${path}:${line} was not written by this pass (unchanged since the sweep started)`]
   }
   if (statSync(path).mtimeMs / 1000 < (man.created_at || 0)) return [`${d.file} was not modified after the sweep started`]
-  return []
+  return termsMissing(null)
 }
 
-/** The resolved file:line a recorded disposition claims, or null. */
-const recordedAt = (cand, man) => (cand.disposition?.type === 'recorded' ? `${resolvePath(cand.disposition.file, man)}:${cand.disposition.line}` : null)
+/** The resolved file:line a recorded or commented disposition claims, or null. */
+const recordedAt = (cand, man) => (WRITTEN.has(cand.disposition?.type) ? `${resolvePath(cand.disposition.file, man)}:${cand.disposition.line}` : null)
 const twinProblem = (owner, line) => `${line} is already recorded by ${owner}; one learning per line, so cite this one as covered by it`
 
 function applyDisposition (c, spec) {
@@ -1087,17 +1109,22 @@ function applyDisposition (c, spec) {
     // the report line is printed as it is, so it is written for the reader, not taken from an extractor's claim
     if (!norm(spec.report)) throw new SweepError(`${spec.id}: a recorded learning needs "report": the one line the report prints for it`)
     c.disposition = { type: 'recorded', file, line, report: norm(spec.report) }
+  } else if ('commented' in spec) {
+    const [file, line] = parseLoc(spec.commented)
+    if (!norm(spec.report)) throw new SweepError(`${spec.id}: a commented learning needs "report": the one line the report prints for it`)
+    const terms = typeof spec.terms === 'string' ? spec.terms.split(',') : [].concat(spec.terms ?? [])
+    c.disposition = { type: 'commented', file, line, terms: terms.map(norm).filter(Boolean), report: norm(spec.report) }
   } else if ('covered' in spec) {
     const [file, line] = parseLoc(spec.covered)
     c.disposition = { type: 'covered', file, line, quote: spec.quote ?? '' }
   } else if ('rejected' in spec) {
     c.disposition = { type: 'rejected', bar: spec.rejected, reason: spec.reason ?? '' }
-  } else throw new SweepError(`${spec.id}: give one of recorded, covered, rejected`)
+  } else throw new SweepError(`${spec.id}: give one of ${DISPOSITIONS.join(', ')}`)
 }
 
 export function checkLedger (d, man) {
   const problems = []
-  const counts = { recorded: 0, covered: 0, rejected: 0 }
+  const counts = { recorded: 0, commented: 0, covered: 0, rejected: 0 }
   const ids = new Set()
   const cache = new Map()
   const owner = new Map()
@@ -1279,11 +1306,11 @@ function cmdDispose (a, io) {
     }
   } else {
     const [id, type, target] = a._
-    if (!id || !['recorded', 'covered', 'rejected'].includes(type) || target == null) {
-      throw new SweepError('dispose ID recorded|covered|rejected TARGET, or --batch FILE')
+    if (!id || !DISPOSITIONS.includes(type) || target == null) {
+      throw new SweepError(`dispose ID ${DISPOSITIONS.join('|')} TARGET, or --batch FILE`)
     }
     const spec = { id, [type]: target }
-    for (const k of ['quote', 'reason', 'report']) if (a[k]) spec[k] = a[k]
+    for (const k of ['quote', 'reason', 'report', 'terms']) if (a[k]) spec[k] = a[k]
     specs.push(spec)
   }
   const index = new Map()
@@ -1349,7 +1376,7 @@ function cmdCheck (a, io) {
     return 1
   }
   writeJson(vp, { pass: true, checked_at: Date.now() / 1000, counts, digest: digestOf(d) })
-  io.out(`PASS: ${man.chunks.length} chunk(s); ${counts.recorded} recorded, ${counts.covered} covered, ${counts.rejected} rejected.`)
+  io.out(`PASS: ${man.chunks.length} chunk(s); ${counts.recorded} recorded, ${counts.commented} commented, ${counts.covered} covered, ${counts.rejected} rejected.`)
   return 0
 }
 
@@ -1363,11 +1390,11 @@ function cmdReport (a, io) {
   for (const { ledger: led } of ledgers(d, man)) {
     for (const cand of led?.candidates || []) {
       const disp = cand.disposition || {}
-      if (disp.type !== 'recorded') continue
+      if (!WRITTEN.has(disp.type)) continue
       const key = `${disp.file}:${disp.line}`
       if (seen.has(key)) continue
       seen.add(key)
-      lines.push(`📚 ${disp.report || cand.claim} (\`${key}\`)`)
+      lines.push(`📚 ${disp.report || cand.claim} (${disp.type === 'commented' ? 'comment at ' : ''}\`${key}\`)`)
     }
   }
   const s = man.span
@@ -1539,7 +1566,7 @@ const USAGE = `usage: sweep.mjs <command> [options]
   ledger      CHUNK.md                 (the extractor's ledger JSON on stdin)
   show        --line N                 (one transcript entry in full)
   candidates  [--undisposed]
-  dispose     ID recorded FILE:LINE [--report TEXT] | ID covered FILE:LINE --quote TEXT | ID rejected BAR --reason TEXT | --batch FILE|-
+  dispose     ID recorded FILE:LINE --report TEXT | ID commented FILE:LINE --terms A,B,C --report TEXT | ID covered FILE:LINE --quote TEXT | ID rejected BAR --reason TEXT | --batch FILE|-
   check
   report
   release     --quote "<the user's words>"

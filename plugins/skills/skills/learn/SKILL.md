@@ -39,7 +39,8 @@ subagent cannot launch the extractors, and the hook watches the main transcript.
    recall even. In Codex, spawn one agent per chunk the same way; with no subagent tool, extract the
    chunks one at a time.
 3. **Judge.** `sweep candidates` lists every candidate the extractors found. Decide each against
-   the bars below: record it, cite where it is already covered, or reject it under a named bar. One
+   the bars below: record it, comment it at the code (see [Docs or code](#docs-or-code)), cite where
+   it is already covered, or reject it under a named bar. One
    learning found in two chunks is recorded once, and its twin is covered by that line. A candidate
    scoped `global` is `repo-only` unless the repo's own files are where it belongs.
 4. **Write** the learnings, following [Recording](#recording).
@@ -47,13 +48,16 @@ subagent cannot launch the extractors, and the hook watches the main transcript.
 
    ```
    {"id": "c001-01", "recorded": "AGENTS.md:42", "report": "<the learning, in one line for the reader>"}
+   {"id": "c002-03", "commented": "src/export.ts:17", "terms": ["flaky", "race", "flush"], "report": "<the learning, in one line>"}
    {"id": "c001-02", "covered": "docs/release.md:10", "quote": "<words on or near that line>"}
    {"id": "c003-04", "rejected": "transient", "reason": "<why>"}
    ```
 
-   A recorded line must be one this pass wrote (not text moved from elsewhere), non-blank, in a
-   file this repo's git tracks, and claimed by one candidate only; it needs the `report` line that `sweep report` will print for it; a covered one must quote at least 12 characters of what the
-   file says there; a rejection must name a bar. A relative path is read from the directory `start`
+   A recorded or commented line must be one this pass wrote (not text moved from elsewhere),
+   non-blank, in a file this repo's git tracks, and claimed by one candidate only; it needs the
+   `report` line that `sweep report` will print for it. A commented line must be in code, not a
+   doc, and each of its `terms` (at least 3) must appear in the lines this pass wrote within five
+   lines of it. A covered one must quote at least 12 characters of what the file says there; a rejection must name a bar. A relative path is read from the directory `start`
    ran in, then from the repo root. `dispose` checks each line, saves only the ones that hold, and
    says which failed.
 6. **Check.** Run `sweep check` until it passes. It fails on a chunk with no valid ledger, a
@@ -88,14 +92,33 @@ A candidate is rejected only under one of these ids. `check` refuses any other.
 
 These are not bars:
 
-- **"The code already shows it."** The docs and agent files are the source of truth for the agent
-  system. Knowledge that exists only in code, a comment, or a commit message has not been recorded:
-  it is immanent in the solution, not stated as a claim the next agent can read before touching
-  anything. A rule is read *before* the code is opened, so the code demonstrating it arrives too late
-  to be the warning. The duplication to avoid is between docs and agent files themselves: one home
-  per claim, the code linking to it.
+- **"The code already shows it."** That moves the learning to a comment, not out of the pass; see
+  [Docs or code](#docs-or-code).
 - **Another skill's reason.** A capture skill finding the code already carries the lesson is that
   skill's bar, not this one's.
+
+## Docs or code
+
+Docs and agent files hold what the code cannot show. A claim an agent can read off the code once it
+has found the right file (what a function does, the order two calls must run in, why a value is
+what it is) is not written there: the doc line duplicates the code and drifts from it. The work
+left for such a learning is getting the next agent *to* that code. Agents find code by grep, with
+the words their task hands them, which are rarely the identifiers. So write a comment at the code,
+rich in the synonyms a search might use: the symptom ("flaky", "hangs", "timeout"), the domain
+word, the user's word, and the mechanism. Dispose it as `commented` with the search terms it
+carries. A comment already there that names the learning in searchable words `covers` it; code
+that shows it with no such comment does not.
+
+The test is whether the agent must know it before choosing which file to open. These stay in docs
+and agent files:
+
+- a rule for code not yet written, or one that holds across many files: a convention, a "never";
+- a dead end, since the final code shows only the approach that survived;
+- how an external system, OS or tool actually behaves;
+- workflow: gates, commands, landing.
+
+A topic doc and a comment can both apply: the doc explains the mechanism, and the comment at its
+code carries the search words and links to the doc.
 
 ## Recording
 
@@ -120,9 +143,9 @@ These are not bars:
 - Yield the episode to the repo's own solutions store, where it has one. A repo that runs a capture
   skill beside this one — `ce-compound` filing under `docs/solutions/`, or any store of past problems
   kept for search — owns the single solved incident, and this skill's job beside it is the standing
-  rule. The bars are not in conflict, because the two are found at different moments: a rule earns
-  its place by being read before the file it governs is opened, where code demonstrating it is no
-  help, and an episode earns its place only when the final code does not already carry the reasoning.
+  rule. The bars are not in conflict: an episode earns its place only when the final code does not
+  already carry the reasoning, and a standing rule earns its place only when no single place in the
+  code shows it ([Docs or code](#docs-or-code)).
   Run that skill first at the same checkpoint, then write the one-line claim and a plain link to what
   it filed — never a retelling, and never a `docs/<topic>.md` for a single incident. A topic doc
   describes a mechanism as it actually behaves; a solution doc describes a mistake. A solution doc or

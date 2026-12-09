@@ -383,7 +383,7 @@ test('a full pass: dispose, check, report, and a stale verdict', () => {
   assert.equal(r.code, 0, r.out)
   r = env.run(['check'])
   assert.equal(r.code, 0, r.out)
-  assert.match(r.out, /1 recorded, 1 covered, 1 rejected/)
+  assert.match(r.out, /1 recorded, 0 commented, 1 covered, 1 rejected/)
   assert.equal(env.hook(), null)
   r = env.run(['report'])
   assert.equal(r.code, 0)
@@ -393,6 +393,47 @@ test('a full pass: dispose, check, report, and a stale verdict', () => {
 
   env.edit(led => { led.candidates[2].disposition.reason = 'changed' })
   assert.match(env.hook().reason, /no passing check/)
+})
+
+test('commented cites a code comment this pass wrote, carrying its search terms', () => {
+  const env = makeEnv(session())
+  writeFileSync(join(env.repo, 'export.js'), 'export async function write (out) {\n  await out.flush()\n}\n')
+  env.git('add', '-A')
+  env.git('commit', '-qm', 'code')
+  env.run(['start'])
+  env.extract({ 1: CANDS })
+  writeFileSync(join(env.repo, 'export.js'), 'export async function write (out) {\n  // Await the flush: skipping it races the reader and makes the export test flaky (timeout, hang, intermittent).\n  await out.flush()\n}\n')
+  let r = env.dispose([
+    { id: 'c001-01', commented: 'export.js:2', terms: ['race', 'flaky', 'intermittent', 'timeout'], report: 'Await the export flush; skipping it races the reader.' },
+    { id: 'c001-02', covered: 'AGENTS.md:3', quote: 'Run `npm test` before shipping.' },
+    { id: 'c001-03', rejected: 'transient', reason: 'one bad afternoon' },
+  ])
+  assert.equal(r.code, 0, r.out)
+  r = env.run(['check'])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /0 recorded, 1 commented, 1 covered, 1 rejected/)
+  r = env.run(['report'])
+  assert.ok(r.out.includes('📚 Await the export flush; skipping it races the reader. (comment at `export.js:2`)'), r.out)
+  assert.match(r.out, /1 learning\(s\) recorded/)
+})
+
+test('commented refuses docs, too few terms, terms only in old code, and a recorded twin', () => {
+  const env = makeEnv(session())
+  writeFileSync(join(env.repo, 'export.js'), 'export async function write (out) {\n  await out.flush()\n}\n')
+  env.git('add', '-A')
+  env.git('commit', '-qm', 'code')
+  env.run(['start'])
+  env.extract({ 1: CANDS })
+  writeFileSync(join(env.repo, 'export.js'), 'export async function write (out) {\n  // Skipping this races the reader: flaky, intermittent.\n  await out.flush()\n}\n')
+  appendFileSync(join(env.repo, 'AGENTS.md'), '- Await the flush: race, flaky, intermittent.\n')
+  const one = spec => env.dispose([{ id: 'c001-01', report: 'Await the flush.', ...spec }])
+  assert.match(one({ commented: 'AGENTS.md:4', terms: ['race', 'flaky', 'intermittent'] }).out, /is a doc, not code/)
+  assert.match(one({ commented: 'export.js:2', terms: ['race', 'Race', 'flaky'] }).out, /at least 3 distinct search terms/)
+  assert.match(one({ commented: 'export.js:2', terms: ['race', 'flaky', 'flush'] }).out, /search terms not in the comment.*: flush/)
+  assert.match(env.run(['dispose', 'c001-01', 'commented', 'export.js:2', '--terms', 'race,flaky,intermittent']).out, /needs "report"/)
+  assert.equal(env.run(['dispose', 'c001-01', 'commented', 'export.js:2', '--terms', 'race,flaky,intermittent', '--report', 'Await the flush.']).code, 0)
+  const r = env.dispose([{ id: 'c001-02', recorded: 'export.js:2', report: 'twin' }])
+  assert.match(r.out, /already recorded by c001-01/)
 })
 
 test('a failed disposition is not saved', () => {
